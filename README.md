@@ -1,4 +1,4 @@
-# PDF Viewer Help
+# PDF Viewer
 
 A fast, multi-threaded PDF viewer built with PySide6 and PyMuPDF (`fitz`).
 It supports single-page and two-page spreads, continuous scrolling, search, drag panning, and fit-to-window zoom.
@@ -8,10 +8,14 @@ It supports single-page and two-page spreads, continuous scrolling, search, drag
 
 ## Starting the Program
 
-- Run `PDFViewer.pyw` directly from Python.
-- To open a document immediately, pass the PDF path as a command-line argument:  
-  `python PDFViewer.pyw "document.pdf"`
-- Click **Open PDF** in the sidebar to browse for a file.
+- git clone https://github.com/RobinMeyer/PDFViewer.git
+- cd PDFViewer
+- python -m venv .venv
+- activate the virtual environment
+- pip install -r requirements.txt
+- python PDFViewer.pyw
+
+Or use the [PDFViewer.exe](https://github.com/RobinMeyer/PDFViewer/releases/download/1.0/PDFViewer.exe) in the Release assets
 
 ## Sidebar Controls
 
