@@ -3,13 +3,14 @@ import sys
 import threading
 from collections import deque
 from queue import Empty, PriorityQueue
-import fitz
+import pymupdf as fitz
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QMenu,
     QLineEdit,
     QLabel,
     QMainWindow,
@@ -124,21 +125,183 @@ class WheelPageScrollArea(QScrollArea):
 
 
 class PageDisplayLabel(QLabel):
+    SELECTION_COLOR = QColor(70, 130, 220, 80)
+
     def __init__(self, viewer):
         super().__init__()
         self.viewer = viewer
+        self.selecting = False
+        self.has_selection = False
+        self.sel_start = QPoint()
+        self.sel_end = QPoint()
+        self.setFocusPolicy(Qt.ClickFocus)
 
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.viewer.toggle_fullscreen()
+    def effective_zoom(self):
+        zoom = getattr(self, "rendered_zoom", None)
+        if zoom:
+            return zoom
+
+        pixmap = self.pixmap()
+        if pixmap is None or pixmap.isNull() or not self.viewer.doc:
+            return None
+
+        rect = self.viewer.page_size_cache.get(self.page_index)
+        if rect is None:
+            rect = self.viewer.doc.load_page(self.page_index).rect
+        if rect.width <= 0:
+            return None
+        return pixmap.width() / rect.width
+
+    def mousePressEvent(self, event):
+        if (
+            event.button() == Qt.LeftButton
+            and self.viewer.mouse_mode == "select"
+            and not (event.modifiers() & Qt.ControlModifier)
+            and self.pixmap() is not None
+            and not self.pixmap().isNull()
+        ):
+            self.selecting = True
+            self.has_selection = False
+            self.sel_start = event.position().toPoint()
+            self.sel_end = self.sel_start
+            self.setFocus()
             event.accept()
             return
 
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.selecting:
+            self.sel_end = event.position().toPoint()
+            self.has_selection = True
+            self.update()
+            event.accept()
+            return
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.selecting and event.button() == Qt.LeftButton:
+            self.selecting = False
+            if not self.has_selection:
+                self.has_selection = False
+                self.update()
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (
+            event.button() == Qt.LeftButton
+            and self.viewer.mouse_mode == "select"
+            and self.pixmap() is not None
+            and not self.pixmap().isNull()
+        ):
+            word = self.word_at(event.position().toPoint())
+            if word is not None:
+                zoom = self.effective_zoom()
+                rect = QRect(
+                    int(word[0] * zoom),
+                    int(word[1] * zoom),
+                    max(1, int((word[2] - word[0]) * zoom)),
+                    max(1, int((word[3] - word[1]) * zoom)),
+                )
+                self.sel_start = rect.topLeft()
+                self.sel_end = rect.bottomRight()
+                self.has_selection = True
+                self.update()
+                event.accept()
+                return
+
         super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+
+        if self.has_selection:
+            rect = QRect(self.sel_start, self.sel_end).normalized()
+            painter = QPainter(self)
+            painter.fillRect(rect, self.SELECTION_COLOR)
+            painter.end()
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        copy_action = menu.addAction("Copy")
+        copy_action.setEnabled(self.has_selection)
+
+        action = menu.exec(event.globalPos())
+        if action == copy_action:
+            self.copy_selection()
+
+    def keyPressEvent(self, event):
+        if (
+            event.key() == Qt.Key_C
+            and event.modifiers() & Qt.ControlModifier
+            and self.has_selection
+        ):
+            self.copy_selection()
+            event.accept()
+            return
+
+        super().keyPressEvent(event)
+
+    def word_at(self, pos):
+        zoom = self.effective_zoom()
+        if zoom is None:
+            return None
+
+        for word in self.viewer.get_page_words(self.page_index, zoom):
+            box = QRect(
+                int(word[0] * zoom),
+                int(word[1] * zoom),
+                max(1, int((word[2] - word[0]) * zoom)),
+                max(1, int((word[3] - word[1]) * zoom)),
+            )
+            if box.contains(pos):
+                return word
+
+        return None
+
+    def selected_text(self):
+        zoom = self.effective_zoom()
+        if zoom is None or not self.has_selection:
+            return ""
+
+        rect = QRect(self.sel_start, self.sel_end).normalized()
+        lines = {}
+        for word in self.viewer.get_page_words(self.page_index, zoom):
+            x0, y0, x1, y1, text, block_no, line_no, _word_no = word
+            box = QRect(
+                int(x0 * zoom),
+                int(y0 * zoom),
+                max(1, int((x1 - x0) * zoom)),
+                max(1, int((y1 - y0) * zoom)),
+            )
+            if rect.intersects(box):
+                lines.setdefault((block_no, line_no), []).append((x0, text))
+
+        if not lines:
+            return ""
+
+        ordered = sorted(
+            lines.items(), key=lambda item: min(word[0] for word in item[1])
+        )
+        result = []
+        for _key, word_list in ordered:
+            word_list.sort(key=lambda word: word[0])
+            result.append(" ".join(word[1] for word in word_list))
+
+        return "\n".join(result)
+
+    def copy_selection(self):
+        text = self.selected_text()
+        if text:
+            QApplication.clipboard().setText(text)
 
 
 class PDFViewer(QMainWindow):
-    CACHE_PAGE_LIMIT = 2000
+    CACHE_PAGE_LIMIT = 3000
 
     SIDEBAR_BUTTON_STYLE = """
         QPushButton {
@@ -274,7 +437,9 @@ class PDFViewer(QMainWindow):
         self.render_queue = deque()
         self.page_size_cache = {}
         self.rendered_page_cache = {}
+        self.word_cache = {}
         self.cache_rendered_pages = True
+        self.mouse_mode = "pan"
         self.render_thread_count = max(1, (os.cpu_count() or 2) - 1)
         #self.render_thread_count = 7
         self.render_queue_lock = threading.Lock()
@@ -391,6 +556,11 @@ class PDFViewer(QMainWindow):
         )
         layout.addWidget(self.cover_button)
 
+        self.mode_button = self.create_sidebar_button(
+            "Mode: Pan", self.toggle_mouse_mode
+        )
+        layout.addWidget(self.mode_button)
+
         search_container = QWidget()
         search_layout = QHBoxLayout(search_container)
         search_layout.setContentsMargins(0, 0, 0, 0)
@@ -464,6 +634,7 @@ class PDFViewer(QMainWindow):
             self.pending_single_page_scroll_restore = False
             self.page_size_cache = {}
             self.rendered_page_cache = {}
+            self.word_cache = {}
             self.cache_rendered_pages = len(self.doc) <= self.CACHE_PAGE_LIMIT
             self.setWindowTitle(f"PDF Viewer - {os.path.basename(file_path)}")
             self.render_view()
@@ -489,12 +660,14 @@ class PDFViewer(QMainWindow):
             elif child_layout is not None:
                 self.clear_layout(child_layout)
 
-    def make_page_label(self, pixmap, page_index):
+    def make_page_label(self, pixmap, page_index, zoom=None):
         label = PageDisplayLabel(self)
         label.setAlignment(Qt.AlignCenter)
         label.setPixmap(pixmap)
         label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         label.page_index = page_index
+        if zoom is not None:
+            label.rendered_zoom = round(zoom, 4)
         self.page_labels.append(label)
         self.page_label_lookup[page_index] = label
         return label
@@ -523,6 +696,19 @@ class PDFViewer(QMainWindow):
 
     def get_render_cache_key(self, page_index, zoom):
         return (page_index, round(zoom, 4))
+
+    def get_page_words(self, page_index, zoom):
+        key = self.get_render_cache_key(page_index, zoom)
+        words = self.word_cache.get(key)
+        if words is None:
+            try:
+                words = self.doc.load_page(page_index).get_text("words")
+            except Exception:
+                words = []
+            if len(self.word_cache) > 300:
+                self.word_cache.clear()
+            self.word_cache[key] = words
+        return words
 
     def get_cached_base_pixmap(self, page_index, zoom):
         if not self.cache_rendered_pages:
@@ -1389,7 +1575,7 @@ class PDFViewer(QMainWindow):
         if not self.cache_rendered_pages and not self.continuous_mode:
             pixmap = self.page_to_pixmap(page_index, zoom)
             self.page_layout.addWidget(
-                self.make_page_label(pixmap, page_index),
+                self.make_page_label(pixmap, page_index, zoom),
                 0,
                 Qt.AlignHCenter,
             )
@@ -1408,11 +1594,11 @@ class PDFViewer(QMainWindow):
 
         if not self.cache_rendered_pages and not self.continuous_mode:
             left_pixmap = self.page_to_pixmap(left_index, zoom)
-            row_layout.addWidget(self.make_page_label(left_pixmap, left_index))
+            row_layout.addWidget(self.make_page_label(left_pixmap, left_index, zoom))
 
             if right_index is not None and right_index < len(self.doc):
                 right_pixmap = self.page_to_pixmap(right_index, zoom)
-                row_layout.addWidget(self.make_page_label(right_pixmap, right_index))
+                row_layout.addWidget(self.make_page_label(right_pixmap, right_index, zoom))
 
             self.page_layout.addWidget(row, 0, Qt.AlignHCenter)
             return
@@ -1764,6 +1950,16 @@ class PDFViewer(QMainWindow):
         self.cover_mode = not self.cover_mode
         self.normalize_current_index()
         self.render_view()
+
+    def toggle_mouse_mode(self):
+        self.mouse_mode = "pan" if self.mouse_mode == "select" else "select"
+        self.mode_button.setText(
+            "Mode: Select" if self.mouse_mode == "select" else "Mode: Pan"
+        )
+        for label in self.page_labels:
+            label.has_selection = False
+            label.selecting = False
+            label.update()
 
     def toggle_fullscreen(self):        
         if self.doc and self.continuous_mode:

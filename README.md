@@ -35,7 +35,19 @@ Or use the [PDFViewer.exe](https://github.com/RobinMeyer/PDFViewer/releases/down
 |---|---|
 | **Vertical slider** | Jump quickly through pages or scroll position. |
 | **Mouse wheel** | In single-page mode, wheel down/up turns to the next/previous page. In continuous mode, the page scrolls normally. |
-| **Drag with left mouse** | Pan the page horizontally and vertically when it is larger than the viewport. |
+| **Drag with left mouse** | Depends on the mouse mode (see below). Hold **Ctrl** while dragging to pan at any time. |
+| **Mode: Select / Mode: Pan** | Sidebar button that switches the left mouse drag between selecting text and panning the page. |
+
+## Text Selection
+
+Selection works when the mode button shows **Mode: Select** (the default mode is **Mode: Pan**):
+
+- **Drag with left mouse** over a rendered page to select text; the selection is highlighted.
+- **Double-click** a word to select just that word.
+- **Right-click → Copy** or <kbd>Ctrl</kbd>+<kbd>C</kbd> copies the selected text to the clipboard.
+- Selection uses the PDF's text layer, so scanned pages without embedded text cannot be selected.
+
+Switch to **Mode: Pan** to restore plain drag-to-pan over the page.
 
 ## Search
 
@@ -46,7 +58,7 @@ Or use the [PDFViewer.exe](https://github.com/RobinMeyer/PDFViewer/releases/down
 
 ## Fullscreen
 
-- Double-click anywhere on the page, or on the continuous view, to enter/exit fullscreen.
+- Double-click on the background (outside a rendered page, e.g. in the continuous view margins) to enter/exit fullscreen. In **Mode: Select**, double-clicking a word on a page selects it instead.
 - When leaving fullscreen, the window returns to its previous size.
 
 ## Status Label
@@ -87,6 +99,7 @@ Pages render in parallel on background threads for smooth navigation. If a page 
 |---|---|
 | <kbd>F3</kbd> | Jump to next search result. |
 | <kbd>Shift</kbd> + <kbd>F3</kbd> | Jump to previous search result. |
+| <kbd>Ctrl</kbd> + <kbd>C</kbd> | Copy the selected text. |
 
 ## License
 
